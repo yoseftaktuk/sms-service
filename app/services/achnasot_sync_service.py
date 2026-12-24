@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.models import DonationReceipt, SyncCursor
 from app.services.donation_receipt_service import (
     STATUS_RECEIPT_PENDING,
@@ -32,6 +33,16 @@ PAGE_SIZE = 20
 MAX_PAGES = 10
 RECEIPT_WAIT_DAYS = 30
 LOCK_KEY = 701866901
+
+
+def _page_size() -> int:
+    value = settings.achnasot_page_size or PAGE_SIZE
+    return max(1, min(int(value), 2000))
+
+
+def _max_pages() -> int:
+    value = settings.achnasot_max_pages or MAX_PAGES
+    return max(1, min(int(value), 20))
 
 
 class AchnasotSyncService:
@@ -64,21 +75,62 @@ class AchnasotSyncService:
             return await self._bootstrap()
 
         last_id = cursor.last_id
+        override = settings.achnasot_last_id
+        if override is not None:
+            last_id = int(override)
+            logger.info("achnasot cursor override last_id=%s", last_id)
+            await self._save_cursor(last_id)
+            await self.db.commit()
+
+        page_size = _page_size()
+        max_pages = _max_pages()
         fetched = 0
         sent = 0
         seen_ids: set[UUID] = set()
+        logger.info(
+            "achnasot sync start last_id=%s page_size=%s max_pages=%s",
+            last_id,
+            page_size,
+            max_pages,
+        )
 
         try:
-            for _ in range(MAX_PAGES):
-                page = await get_achnasot_page(last_id=last_id, max_id=PAGE_SIZE, order="Asc")
+            for page_number in range(1, max_pages + 1):
+                page = await get_achnasot_page(last_id=last_id, max_id=page_size, order="Asc")
                 if not page:
+                    logger.info(
+                        "achnasot page empty page=%s last_id=%s max_id=%s",
+                        page_number,
+                        last_id,
+                        page_size,
+                    )
                     break
                 incomes = [(item, _income_id(item)) for item in page]
+                income_ids = [income_id for _, income_id in incomes]
+                logger.info(
+                    "achnasot page page=%s last_id=%s max_id=%s count=%s id_min=%s id_max=%s",
+                    page_number,
+                    last_id,
+                    page_size,
+                    len(incomes),
+                    min(income_ids),
+                    max(income_ids),
+                )
                 deliver_now: list[UUID] = []
                 for item, income_id in incomes:
                     record, should_deliver = await self._upsert(item, income_id)
                     seen_ids.add(record.id)
                     fetched += 1
+                    skip_reason = _skip_reason(record, should_deliver)
+                    logger.info(
+                        "achnasot income achnasot_id=%s has_kabala=%s has_phone=%s status=%s should_deliver=%s skip_reason=%s",
+                        income_id,
+                        _has_kabala(item.get("HasKabala")),
+                        bool(normalize_israeli_phone(_text(item, "Phone"))),
+                        record.status,
+                        should_deliver,
+                        skip_reason or "-",
+                    )
                     if should_deliver and record.id not in deliver_now:
                         deliver_now.append(record.id)
                 last_id = max(income_id for _, income_id in incomes)
@@ -87,7 +139,7 @@ class AchnasotSyncService:
                 for receipt_id in deliver_now:
                     if await self._deliver(receipt_id):
                         sent += 1
-                if len(page) < PAGE_SIZE:
+                if len(page) < page_size:
                     break
         except NedarimApiError as exc:
             if exc.rate_limited:
@@ -110,6 +162,7 @@ class AchnasotSyncService:
         last_id = _income_id(page[0]) if page else 0
         await self._save_cursor(last_id)
         await self.db.commit()
+        logger.info("achnasot bootstrap saved last_id=%s page_count=%s", last_id, len(page))
         return _result("bootstrapped", last_id)
 
     async def _retry_open(self, exclude_ids: set[UUID]) -> int:
@@ -126,14 +179,23 @@ class AchnasotSyncService:
             stmt = stmt.where(DonationReceipt.id.notin_(exclude_ids))
 
         result = await self.db.execute(stmt)
+        records = list(result.scalars())
+        logger.info("achnasot retry_open count=%s", len(records))
         sent = 0
-        for record in result.scalars():
+        for record in records:
             created = record.created_at
             if created is not None and _as_utc(created) < cutoff and not record.receipt_url:
                 record.status = STATUS_SKIPPED_NO_RECEIPT
                 await self.db.commit()
                 logger.info("achnasot receipt wait expired achnasot_id=%s", record.achnasot_id)
                 continue
+            logger.info(
+                "achnasot retry achnasot_id=%s status=%s has_receipt_url=%s has_phone=%s",
+                record.achnasot_id,
+                record.status,
+                bool(record.receipt_url),
+                bool(record.donor_phone),
+            )
             if await self._deliver(record.id):
                 sent += 1
         return sent
@@ -276,6 +338,18 @@ def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
+
+
+def _skip_reason(record: DonationReceipt, should_deliver: bool) -> str | None:
+    if should_deliver:
+        return None
+    if record.status == STATUS_SKIPPED_NO_PHONE:
+        return "no_phone"
+    if record.status in TERMINAL_STATUSES:
+        return "already_terminal"
+    if record.status == STATUS_RECEIPT_PENDING:
+        return "no_receipt"
+    return record.status
 
 
 def _result(status: str, last_id: int | None, fetched: int = 0, sent: int = 0) -> dict[str, Any]:

@@ -86,6 +86,9 @@ async def show_invoice(
         params["AchnasotId"] = str(achnasot_id).strip()
         log_id = params["AchnasotId"]
 
+    kind = "achnasot" if has_achnasot else "transaction"
+    logger.info("ShowInvoice request id=%s kind=%s", log_id, kind)
+
     try:
         data = await _get_json(TAMAL_URL, params)
     except Exception:
@@ -99,7 +102,9 @@ async def show_invoice(
 
     message = str(data.get("Message") or "").strip()
     if message.startswith("http"):
+        logger.info("ShowInvoice ok id=%s has_url=true", log_id)
         return message
+    logger.info("ShowInvoice ok but no url id=%s", log_id)
     return None
 
 
@@ -127,6 +132,9 @@ async def get_achnasot_page(
     if last_id is not None:
         params["LastId"] = str(last_id)
 
+    safe_params = {key: value for key, value in params.items() if key != "ApiPassword"}
+    logger.info("GetAchnasotJson request %s", safe_params)
+
     try:
         data = await _get_json(MANAGE_URL, params, timeout=30.0)
     except Exception as exc:
@@ -134,14 +142,18 @@ async def get_achnasot_page(
         raise NedarimApiError("GetAchnasotJson request failed") from exc
 
     if isinstance(data, list):
-        return [item for item in data if isinstance(item, dict)]
+        items = [item for item in data if isinstance(item, dict)]
+        logger.info("GetAchnasotJson response type=list count=%s", len(items))
+        return items
 
     if isinstance(data, dict):
         message = str(data.get("Message") or "").strip()
+        logger.warning("GetAchnasotJson response type=error message=%s", message[:120])
         if "TOO MANY REQUESTS" in message.upper():
             raise NedarimApiError(message or "TOO MANY REQUESTS", rate_limited=True)
         raise NedarimApiError(message or "unexpected GetAchnasotJson response")
 
+    logger.warning("GetAchnasotJson response type=%s", type(data).__name__)
     raise NedarimApiError("unexpected GetAchnasotJson response")
 
 

@@ -1,8 +1,10 @@
+import logging
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import func, select
 
+from app.core.config import settings
 from app.models import DonationReceipt, SyncCursor
 from app.services.achnasot_sync_service import CURSOR_KEY, AchnasotSyncService
 from app.services.nedarim_client import NedarimApiError
@@ -195,7 +197,8 @@ async def test_receipt_issued_later_is_sent_on_the_next_run(db_session):
     assert record.status == "sent"
 
 
-async def test_income_without_phone_is_skipped(db_session):
+async def test_income_without_phone_is_skipped(db_session, caplog):
+    caplog.set_level(logging.INFO)
     await _seed_cursor(db_session, 40)
     service = AchnasotSyncService(db_session)
     with (
@@ -218,6 +221,8 @@ async def test_income_without_phone_is_skipped(db_session):
     record = await _receipt(db_session, 41)
     assert record is not None
     assert record.status == "skipped_no_phone"
+    assert "skip_reason=no_phone" in caplog.text
+    assert "achnasot_id=41" in caplog.text
 
 
 async def test_dollar_currency_uses_dollar_symbol(db_session):
@@ -346,7 +351,10 @@ async def test_rate_limit_does_not_move_cursor(db_session):
 
 
 async def test_full_page_continues_from_the_highest_id(db_session, monkeypatch):
-    monkeypatch.setattr("app.services.achnasot_sync_service.PAGE_SIZE", 2)
+    monkeypatch.setattr("app.services.achnasot_sync_service.settings", settings)
+    monkeypatch.setattr(settings, "achnasot_page_size", 2)
+    monkeypatch.setattr(settings, "achnasot_max_pages", 10)
+    monkeypatch.setattr(settings, "achnasot_last_id", None)
     await _seed_cursor(db_session, 10)
     calls: list[tuple[int | None, int]] = []
 
@@ -370,7 +378,11 @@ async def test_full_page_continues_from_the_highest_id(db_session, monkeypatch):
     sms.assert_not_awaited()
 
 
-async def test_sync_requests_page_size_twenty(db_session):
+async def test_sync_requests_page_size_twenty(db_session, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(settings, "achnasot_page_size", 20)
+    monkeypatch.setattr(settings, "achnasot_max_pages", 10)
+    monkeypatch.setattr(settings, "achnasot_last_id", None)
     await _seed_cursor(db_session, 40)
     seen: dict[str, object] = {}
 
@@ -387,3 +399,41 @@ async def test_sync_requests_page_size_twenty(db_session):
     assert seen == {"last_id": 40, "max_id": 20, "order": "Asc"}
     assert result["status"] == "ok"
     assert result["fetched"] == 0
+    assert "achnasot page empty" in caplog.text
+    assert "last_id=40" in caplog.text
+
+
+async def test_achnasot_last_id_override_rewinds_cursor(db_session, monkeypatch):
+    monkeypatch.setattr(settings, "achnasot_last_id", 442802)
+    monkeypatch.setattr(settings, "achnasot_page_size", 1)
+    monkeypatch.setattr(settings, "achnasot_max_pages", 1)
+    await _seed_cursor(db_session, 515429)
+    seen: dict[str, object] = {}
+
+    async def fake_page(*, last_id=None, max_id=20, order="Asc"):
+        seen["last_id"] = last_id
+        seen["max_id"] = max_id
+        return [_income(442803)]
+
+    service = AchnasotSyncService(db_session)
+    with (
+        patch("app.services.achnasot_sync_service.get_achnasot_page", new=fake_page),
+        patch(
+            "app.services.donation_receipt_service.show_invoice",
+            new_callable=AsyncMock,
+            return_value=RECEIPT_URL,
+        ),
+        patch(
+            "app.services.donation_receipt_service.send_sms",
+            new_callable=AsyncMock,
+            return_value={"responseStatus": "OK"},
+        ) as sms,
+    ):
+        result = await service.sync()
+
+    assert seen == {"last_id": 442802, "max_id": 1}
+    assert result["status"] == "ok"
+    assert result["fetched"] == 1
+    assert result["sent"] == 1
+    assert result["last_id"] == 442803
+    sms.assert_awaited_once()

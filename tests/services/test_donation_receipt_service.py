@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.models import DonationReceipt
@@ -15,7 +16,8 @@ RECEIPT_URL = "https://files.ezcount.co.il/front/documents/get/abc"
 SHORT_URL = "https://s.example.com/abcdefghij"
 
 
-async def test_process_delivery_sms_success(db_session):
+async def test_process_delivery_sms_success(db_session, caplog):
+    caplog.set_level(logging.INFO)
     record = DonationReceipt(
         transaction_id="555",
         donor_name="ישראל",
@@ -39,6 +41,9 @@ async def test_process_delivery_sms_success(db_session):
     await db_session.refresh(record)
     assert record.status == STATUS_SENT
     assert record.channel == "sms"
+    assert "delivery sent channel=sms" in caplog.text
+    assert "***4139" in caplog.text
+    assert "0522514139" not in caplog.text
 
 
 async def test_process_delivery_falls_back_to_whatsapp(db_session):

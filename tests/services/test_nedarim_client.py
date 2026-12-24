@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -138,3 +139,16 @@ async def test_get_achnasot_page_requires_password(monkeypatch):
     monkeypatch.setattr(settings, "nedarim_api_password", "")
     with pytest.raises(NedarimApiError):
         await get_achnasot_page(last_id=1)
+
+
+async def test_get_achnasot_page_logs_omit_password(monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(settings, "nedarim_api_password", "npk_test")
+    client = _http_client([{"ID": 12}])
+    with patch("app.services.nedarim_client.httpx.AsyncClient", return_value=client):
+        await get_achnasot_page(last_id=10, max_id=20, order="Asc")
+
+    assert "GetAchnasotJson request" in caplog.text
+    assert "GetAchnasotJson response type=list count=1" in caplog.text
+    assert "npk_test" not in caplog.text
+    assert "ApiPassword" not in caplog.text

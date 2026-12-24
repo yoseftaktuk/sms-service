@@ -5,6 +5,8 @@ from fastapi import FastAPI
 
 from app.api.v1.router import api_router
 from app.core.database import engine
+from app.core.logging import configure_logging
+from app.middleware.logging import AchnasotLoggingMiddleware
 
 
 def _default_lifespan_context() -> Callable:
@@ -17,6 +19,7 @@ def _default_lifespan_context() -> Callable:
 
 
 def create_app(*, lifespan: Callable | None = None) -> FastAPI:
+    configure_logging()
     app = FastAPI(
         title="SMS Service",
         description="Nedarim Plus transaction webhook",
@@ -25,5 +28,6 @@ def create_app(*, lifespan: Callable | None = None) -> FastAPI:
         openapi_url="/api/v1/openapi.json",
         lifespan=lifespan or _default_lifespan_context(),
     )
+    app.add_middleware(AchnasotLoggingMiddleware)
     app.include_router(api_router, prefix="/api/v1")
     return app

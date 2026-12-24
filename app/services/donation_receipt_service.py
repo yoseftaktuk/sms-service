@@ -33,6 +33,15 @@ STATUS_SKIPPED_NO_RECEIPT = "skipped_no_receipt"
 TERMINAL_STATUSES = {STATUS_SENT, STATUS_SKIPPED_NO_PHONE, STATUS_SKIPPED_NO_RECEIPT}
 
 
+def _mask_phone(phone: str | None) -> str:
+    if not phone:
+        return "none"
+    digits = "".join(char for char in phone if char.isdigit())
+    if len(digits) < 4:
+        return "****"
+    return f"***{digits[-4:]}"
+
+
 def _str_field(payload: dict[str, Any], *keys: str) -> str | None:
     for key in keys:
         value = payload.get(key)
@@ -147,19 +156,43 @@ class DonationReceiptService:
     async def process_delivery(self, receipt_id: UUID) -> None:
         result = await self.db.execute(select(DonationReceipt).where(DonationReceipt.id == receipt_id))
         record = result.scalar_one_or_none()
-        if record is None or record.status in TERMINAL_STATUSES:
+        if record is None:
+            logger.info("delivery skipped receipt_id=%s reason=missing", receipt_id)
             return
+        if record.status in TERMINAL_STATUSES:
+            logger.info(
+                "delivery skipped transaction_id=%s status=%s reason=already_terminal",
+                record.transaction_id,
+                record.status,
+            )
+            return
+
+        logger.info(
+            "delivery start transaction_id=%s status=%s has_receipt_url=%s phone=%s",
+            record.transaction_id,
+            record.status,
+            bool(record.receipt_url),
+            _mask_phone(record.donor_phone),
+        )
 
         if not record.receipt_url:
             record.receipt_url = await _lookup_receipt_url(record)
             if not record.receipt_url:
                 record.status = STATUS_RECEIPT_PENDING
                 await self.db.commit()
+                logger.info(
+                    "delivery pending no receipt url transaction_id=%s",
+                    record.transaction_id,
+                )
                 return
 
         if not record.donor_phone:
             record.status = STATUS_SKIPPED_NO_PHONE
             await self.db.commit()
+            logger.info(
+                "delivery skipped transaction_id=%s reason=no_phone",
+                record.transaction_id,
+            )
             return
 
         message = build_receipt_message(
@@ -178,6 +211,11 @@ class DonationReceiptService:
             record.sent_at = datetime.now(UTC)
             record.last_error = None
             await self.db.commit()
+            logger.info(
+                "delivery sent channel=sms transaction_id=%s phone=%s",
+                record.transaction_id,
+                _mask_phone(record.donor_phone),
+            )
             return
         except SmsSendError as exc:
             logger.info("SMS failed for transaction_id=%s: %s", record.transaction_id, exc)
@@ -190,12 +228,22 @@ class DonationReceiptService:
             record.sent_at = datetime.now(UTC)
             record.last_error = None
             await self.db.commit()
+            logger.info(
+                "delivery sent channel=whatsapp transaction_id=%s phone=%s",
+                record.transaction_id,
+                _mask_phone(record.donor_phone),
+            )
             return
         except WhatsAppSendError as exc:
             logger.info("WhatsApp failed for transaction_id=%s: %s", record.transaction_id, exc)
             record.last_error = str(exc)[:500]
             record.status = STATUS_FAILED
             await self.db.commit()
+            logger.info(
+                "delivery failed both channels transaction_id=%s phone=%s",
+                record.transaction_id,
+                _mask_phone(record.donor_phone),
+            )
 
 
 async def _lookup_receipt_url(record: DonationReceipt) -> str | None:

@@ -79,6 +79,10 @@ class Settings(BaseSettings):
     nedarim_webhook_secret: str = ""
     nedarim_hmac_max_skew_seconds: int = 300
     sync_job_token: str = ""
+    # Optional rewind for achnasot sync (LastId exclusive). Remove after backfill/test.
+    achnasot_last_id: int | None = None
+    achnasot_page_size: int = 20
+    achnasot_max_pages: int = 10
 
     yemot_api_key: str = ""
     yemot_sms_from: str = ""
