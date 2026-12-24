@@ -81,6 +81,15 @@ async def test_show_invoice_uses_achnasot_id(monkeypatch):
     assert "TransactionId" not in params
 
 
+async def test_show_invoice_accepts_status_ok(monkeypatch):
+    monkeypatch.setattr(settings, "nedarim_api_password", "npk_test")
+    client = _http_client({"Status": "OK", "Message": "https://files.ezcount.co.il/r/3"})
+    with patch("app.services.nedarim_client.httpx.AsyncClient", return_value=client):
+        url = await show_invoice(achnasot_id="99")
+
+    assert url == "https://files.ezcount.co.il/r/3"
+
+
 async def test_show_invoice_requires_one_identifier():
     with pytest.raises(ValueError):
         await show_invoice()

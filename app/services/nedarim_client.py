@@ -60,7 +60,7 @@ async def show_invoice(
     *,
     achnasot_id: str | None = None,
 ) -> str | None:
-    """Call ShowInvoice; return the receipt URL from Message when Result=OK.
+    """Call ShowInvoice; return the receipt URL from Message when Result or Status is OK.
 
     Credit-card webhooks pass transaction_id. External incomes pass achnasot_id.
     Exactly one identifier is sent.
@@ -95,9 +95,23 @@ async def show_invoice(
         logger.exception("ShowInvoice failed for id=%s", log_id)
         return None
 
-    if not isinstance(data, dict) or data.get("Result") != "OK":
-        message = data.get("Message") if isinstance(data, dict) else ""
-        logger.info("ShowInvoice not OK for id=%s message=%s", log_id, str(message)[:120])
+    if not isinstance(data, dict):
+        logger.info("ShowInvoice not OK for id=%s message=", log_id)
+        return None
+
+    invoice_ok = (
+        str(data.get("Result") or "").strip().upper() == "OK"
+        or str(data.get("Status") or "").strip().upper() == "OK"
+    )
+    if not invoice_ok:
+        message = data.get("Message") or ""
+        logger.info(
+            "ShowInvoice not OK for id=%s status=%s result=%s message=%s",
+            log_id,
+            data.get("Status"),
+            data.get("Result"),
+            str(message)[:120],
+        )
         return None
 
     message = str(data.get("Message") or "").strip()
