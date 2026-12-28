@@ -6,6 +6,7 @@ Endpoints:
 
 - `POST /api/v1/webhooks/nedarim/transactions`
 - `POST /api/v1/jobs/achnasot-sync`
+- `POST /api/v1/jobs/gate-forward-retry`
 
 ## Environment file
 
@@ -40,6 +41,7 @@ cp .env.example .env
 | `TEST_DATABASE_URL` | `postgresql+asyncpg://postgres:postgres@localhost:5432/sms_service_test` | Postgres URL used only by pytest. |
 | `SHLINK_BASE_URL` | empty | Shlink origin reachable from this service, for example `https://s.example.com` or an internal URL. Empty skips shortening and sends the Ezcount URL. |
 | `SHLINK_API_KEY` | empty | Shlink API key. The same value as `INITIAL_API_KEY` on the first Shlink boot. Empty skips shortening. |
+| `MIKVEH_GATE_WEBHOOK_URL` | empty | Mikveh gate webhook, for example `https://poaleyzedek.net/api/payments/nedarim/webhook`. Empty keeps matching subscriptions queued without sending them. |
 
 `postgres://` and `postgresql://` URLs are rewritten to `postgresql+asyncpg://` automatically.
 
@@ -127,6 +129,34 @@ gcloud scheduler jobs create http achnasot-sync \
 ```
 
 Cloud Build does not create this job.
+
+
+## Mikveh gate
+
+A Nedarim webhook whose `Groupe` is exactly `מנוי מקווה חודש` is saved and then posted to the gate. Other categories are not forwarded. The body is the original JSON, byte for byte, including extra fields. A subscription payment still gets the same receipt SMS.
+
+Nedarim sends each webhook only once, so the forward is stored before the 200 reply. The gate call runs afterwards and never changes that reply. `processed`, `duplicate`, `user_unresolved` and `ignored_category` are final. A timeout, network error, `429` or `5xx` is retried later, at most once an hour. A `400`, `403` or unknown answer stays blocked until the job is called with `?release_blocked=true`. Logs include `TransactionId`, `Groupe`, the HTTP status and the gate code. `LastNum` is limited to the last 4 digits. The body and `Zeout` are not logged.
+
+The gate accepts this webhook only from an allowlisted public IP. Cloud Run needs a fixed outbound address before `MIKVEH_GATE_WEBHOOK_URL` is set. Create a static address and Cloud NAT in `me-west1`, route all Cloud Run egress through the VPC, and add that address to `NEDARIM_WEBHOOK_ALLOWED_IPS` on the gate. If the temporary gate address is ngrok, the forward adds `ngrok-skip-browser-warning: true`. Do not send `CF-Connecting-IP` or `X-Real-IP`.
+
+Create the retry job once. It uses the same token as `achnasot-sync`:
+
+```bash
+gcloud scheduler jobs create http gate-forward-retry \
+  --location=me-west1 \
+  --schedule="*/5 * * * *" \
+  --time-zone="Asia/Jerusalem" \
+  --uri="https://SERVICE_URL/api/v1/jobs/gate-forward-retry" \
+  --http-method=POST \
+  --headers="Authorization=Bearer SYNC_JOB_TOKEN" \
+  --attempt-deadline=300s
+```
+
+The table `gate_forwards` must exist before the new revision is deployed. Cloud Build does not run migrations:
+
+```bash
+alembic upgrade head
+```
 
 ## Deploy
 

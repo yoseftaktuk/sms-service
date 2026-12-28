@@ -10,8 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.schemas.job import AchnasotSyncResponse
+from app.schemas.job import AchnasotSyncResponse, GateForwardRetryResponse
 from app.services.achnasot_sync_service import AchnasotSyncService
+from app.services.gate_forward_service import GateForwardService
 from app.services.nedarim_client import NedarimApiError
 
 logger = logging.getLogger(__name__)
@@ -63,3 +64,32 @@ async def achnasot_sync(
         result["sent"],
     )
     return AchnasotSyncResponse.model_validate(result)
+
+
+@router.post("/gate-forward-retry", response_model=GateForwardRetryResponse)
+async def gate_forward_retry(
+    release_blocked: bool = False,
+    db: AsyncSession = Depends(get_db),
+    authorization: str | None = Header(default=None),
+) -> GateForwardRetryResponse:
+    """Resend saved mikveh subscriptions that the gate has not handled yet."""
+    if not settings.sync_job_token:
+        logger.warning("gate forward retry rejected: sync job token not configured")
+        raise HTTPException(status_code=503, detail="Sync job token not configured")
+    if not _authorized(authorization):
+        logger.warning("gate forward retry rejected: invalid sync token")
+        raise HTTPException(status_code=401, detail="Invalid sync token")
+
+    service = GateForwardService(db)
+    released = await service.release_blocked() if release_blocked else 0
+    result = await service.retry_due()
+    logger.info(
+        "gate forward retry finished status=%s released=%s attempted=%s finished=%s pending=%s blocked=%s",
+        result["status"],
+        released,
+        result["attempted"],
+        result["finished"],
+        result["pending"],
+        result["blocked"],
+    )
+    return GateForwardRetryResponse(released=released, **result)

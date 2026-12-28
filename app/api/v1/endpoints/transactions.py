@@ -15,6 +15,11 @@ from app.services.donation_receipt_service import (
     DonationReceiptService,
     process_donation_receipt_background,
 )
+from app.services.gate_forward_service import (
+    GateForwardService,
+    forward_to_gate_background,
+    is_mikveh_subscription,
+)
 from app.services.nedarim_hmac import diagnose_nedarim_signature, verify_nedarim_signature
 
 logger = logging.getLogger(__name__)
@@ -69,6 +74,14 @@ async def nedarim_transaction_webhook(
 
     if should_process:
         background_tasks.add_task(process_donation_receipt_background, record.id)
+
+    if is_mikveh_subscription(payload):
+        # Saved before answering: Nedarim sends each webhook only once.
+        forward_id = await GateForwardService(db).enqueue(
+            transaction_id=record.transaction_id, raw_body=raw_body, payload=payload
+        )
+        if forward_id is not None:
+            background_tasks.add_task(forward_to_gate_background, forward_id)
 
     logger.info(
         "nedarim transaction stored transaction_id=%s status=%s web_doc_id=%s",

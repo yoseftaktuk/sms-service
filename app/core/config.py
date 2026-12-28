@@ -95,6 +95,9 @@ class Settings(BaseSettings):
     shlink_base_url: str = ""
     shlink_api_key: str = ""
 
+    # Empty keeps mikveh subscriptions queued without sending them to the gate.
+    mikveh_gate_webhook_url: str = ""
+
     @field_validator("database_url", "test_database_url", mode="before")
     @classmethod
     def ensure_async_postgres_driver(cls, value: object) -> object:
