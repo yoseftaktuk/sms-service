@@ -8,8 +8,8 @@ from sqlalchemy import select, update
 
 from app.core.config import settings
 from app.models import GateForward
-from app.services.gate_forward_service import GateForwardService, backoff, is_mikveh_subscription
-from tests.gate_support import GATE_URL, SUBSCRIPTION, FakeGate, gate_reply, subscription_body
+from app.services.gate_forward_service import GateForwardService, backoff, should_forward_to_gate
+from tests.gate_support import BALANCE, GATE_URL, SUBSCRIPTION, FakeGate, gate_reply, subscription_body
 
 
 @pytest.fixture
@@ -51,19 +51,22 @@ async def _make_due(db_session) -> None:
     ("groupe", "expected"),
     [
         (SUBSCRIPTION, True),
+        (BALANCE, True),
         (f"{SUBSCRIPTION} ", False),
         (f" {SUBSCRIPTION}", False),
+        (f"{BALANCE} ", False),
+        (f" {BALANCE}", False),
         ("מנוי מקווה", False),
         ("מנוי מקווה שנה", False),
-        ("ערך צבור למקווה", False),
+        ("ערך צבור", False),
         ("תרומה לבית הכנסת", False),
         ("", False),
         (None, False),
     ],
 )
 def test_only_the_exact_groupe_matches(groupe, expected):
-    assert is_mikveh_subscription({"Groupe": groupe}) is expected
-    assert is_mikveh_subscription({}) is False
+    assert should_forward_to_gate({"Groupe": groupe}) is expected
+    assert should_forward_to_gate({}) is False
 
 
 async def test_sends_the_original_bytes_without_ip_headers(db_session, use_gate):
@@ -203,6 +206,16 @@ async def test_nothing_is_sent_until_the_url_is_configured(db_session, use_gate,
 
     monkeypatch.setattr(settings, "mikveh_gate_webhook_url", GATE_URL)
     assert (await service.retry_due())["finished"] == 1
+
+
+async def test_balance_groupe_is_logged_as_itself(db_session, use_gate, caplog):
+    caplog.set_level(logging.INFO)
+    use_gate(gate_reply(200, "processed"))
+    body = subscription_body(Groupe=BALANCE)
+
+    assert await GateForwardService(db_session).deliver(await _enqueue(db_session, body)) == "processed"
+    assert f"groupe={BALANCE}" in caplog.text
+    assert SUBSCRIPTION not in caplog.text
 
 
 async def test_logs_leave_out_identity_and_card_details(db_session, use_gate, caplog):

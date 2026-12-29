@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.models import DonationReceipt, GateForward
-from tests.gate_support import GATE_URL, SUBSCRIPTION, FakeGate, gate_reply, subscription_body
+from tests.gate_support import BALANCE, GATE_URL, SUBSCRIPTION, FakeGate, gate_reply, subscription_body
 
 WEBHOOK_PATH = "/api/v1/webhooks/nedarim/transactions"
 RETRY_PATH = "/api/v1/jobs/gate-forward-retry"
@@ -73,8 +73,24 @@ async def test_subscription_is_forwarded_unchanged_and_still_gets_a_receipt(
     receipts.assert_awaited_once()
 
 
+async def test_balance_groupe_is_forwarded_unchanged_and_still_gets_a_receipt(
+    client, receipts, monkeypatch, db_session
+):
+    gate = _install(monkeypatch, gate_reply(200, "processed"))
+    body = subscription_body(Groupe=BALANCE, Phone="0522514139")
+
+    response = await _post(client, body)
+
+    assert response.status_code == 200
+    assert isinstance(response.json()["WEBDocID"], int)
+    assert [request.content for request in gate.requests] == [body]
+    receipts.assert_awaited_once()
+    assert await _queued(db_session) == 1
+
+
 @pytest.mark.parametrize(
-    "groupe", ["ערך צבור למקווה", "תרומה לבית הכנסת", f"{SUBSCRIPTION} ", "מנוי מקווה שנה", None]
+    "groupe",
+    ["תרומה לבית הכנסת", f"{SUBSCRIPTION} ", f"{BALANCE} ", "מנוי מקווה שנה", None],
 )
 async def test_other_groupe_is_not_forwarded(client, receipts, monkeypatch, db_session, groupe):
     gate = _install(monkeypatch, gate_reply(200, "processed"))

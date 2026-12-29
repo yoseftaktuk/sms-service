@@ -7,6 +7,7 @@ import httpx
 
 GATE_URL = "https://gate.example/api/payments/nedarim/webhook"
 SUBSCRIPTION = "מנוי מקווה חודש"
+BALANCE = "ערך צבור למקווה"
 
 _RealAsyncClient = httpx.AsyncClient
 

@@ -1,7 +1,8 @@
-"""Durable forwarding of mikveh subscription webhooks to the gate."""
+"""Durable forwarding of mikveh webhooks to the gate."""
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -22,6 +23,8 @@ from app.services.mikveh_gate_client import GateResponse, GateUnreachableError, 
 logger = logging.getLogger(__name__)
 
 MIKVEH_SUBSCRIPTION_GROUPE = "מנוי מקווה חודש"
+MIKVEH_BALANCE_GROUPE = "ערך צבור למקווה"
+MIKVEH_GATE_GROUPES = frozenset({MIKVEH_SUBSCRIPTION_GROUPE, MIKVEH_BALANCE_GROUPE})
 
 STATUS_PENDING = "pending"
 STATUS_BLOCKED = "blocked"
@@ -55,9 +58,14 @@ class _Claim:
     attempts: int
 
 
-def is_mikveh_subscription(payload: dict[str, Any]) -> bool:
+def should_forward_to_gate(payload: dict[str, Any]) -> bool:
     """Exact match only: no trimming, case folding, or partial match."""
-    return payload.get("Groupe") == MIKVEH_SUBSCRIPTION_GROUPE
+    return payload.get("Groupe") in MIKVEH_GATE_GROUPES
+
+
+def _groupe_for_log(payload: dict[str, Any]) -> str:
+    groupe = payload.get("Groupe")
+    return groupe if isinstance(groupe, str) else "-"
 
 
 def gate_configured() -> bool:
@@ -108,7 +116,7 @@ class GateForwardService:
             "gate forward %s transaction_id=%s groupe=%s last_num=%s",
             "queued" if forward_id else "already queued",
             transaction_id,
-            MIKVEH_SUBSCRIPTION_GROUPE,
+            _groupe_for_log(payload),
             _last_four(payload.get("LastNum")),
         )
         return forward_id
@@ -228,7 +236,7 @@ class GateForwardService:
             _log_level(status),
             "gate forward result transaction_id=%s groupe=%s http_status=%s code=%s status=%s attempts=%s",
             claim.transaction_id,
-            MIKVEH_SUBSCRIPTION_GROUPE,
+            _groupe_from_body(claim.raw_body),
             http_status,
             code,
             status,
@@ -258,6 +266,16 @@ def _log_level(status: str) -> int:
     if status in {STATUS_PENDING, STATUS_USER_UNRESOLVED, STATUS_IGNORED_CATEGORY}:
         return logging.WARNING
     return logging.INFO
+
+
+def _groupe_from_body(raw_body: bytes) -> str:
+    try:
+        payload = json.loads(raw_body)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return "-"
+    if not isinstance(payload, dict):
+        return "-"
+    return _groupe_for_log(payload)
 
 
 def _last_four(value: object) -> str:
